@@ -498,6 +498,65 @@ footer{padding:2.4rem 0;text-align:center;font-size:.82rem;color:var(--ink-soft)
   gsap.registerPlugin(ScrollTrigger);
   gsap.ticker.lagSmoothing(0);
 
+  /* ---------- Self-written smooth scroll (replaces Lenis) ----------
+     Lenis previously broke real mouse-wheel scrolling in production (it swallowed "wheel"
+     events without ever applying the resulting scroll — confirmed on the live Vercel deploy).
+     This is a small, fully-understood replacement with the same eased feel, scoped ONLY to
+     "wheel" events on devices with a real mouse/trackpad (desktop) — touch scrolling on phones
+     is left 100% native and is never touched, so it can't regress the exact case that broke
+     before. A watchdog permanently disables it (falling back to plain native scroll) if wheel
+     input ever stops producing real movement, so it can never get the page stuck again. */
+  (function(){
+    if (REDUCE || !FINE) return;
+    var current = window.scrollY;
+    var target = current;
+    var raf = null;
+    var enabled = true;
+    var lastProgressAt = performance.now();
+
+    function maxScroll(){ return Math.max(0, document.documentElement.scrollHeight - window.innerHeight); }
+
+    function tick(){
+      var before = current;
+      current += (target - current) * 0.12;
+      if (Math.abs(target - current) < 0.4) current = target;
+      window.scrollTo(0, current);
+      if (Math.abs(window.scrollY - before) > 0.05) lastProgressAt = performance.now();
+      if (current !== target) { raf = requestAnimationFrame(tick); }
+      else { raf = null; }
+    }
+
+    function onWheel(e){
+      if (!enabled) return;
+      // Adopt any scroll position change that happened outside our own tick (keyboard, drag, touch).
+      if (!raf && Math.abs(window.scrollY - current) > 1) { current = target = window.scrollY; }
+      e.preventDefault();
+      target = Math.max(0, Math.min(maxScroll(), target + e.deltaY));
+      if (!raf) {
+        // Starting a fresh animation from rest — give the watchdog a clean timer so it measures
+        // from "just asked to move", not from however long ago the page happened to load.
+        lastProgressAt = performance.now();
+        raf = requestAnimationFrame(tick);
+      }
+    }
+
+    window.addEventListener("wheel", onWheel, { passive: false });
+
+    // Watchdog: if we're actively trying to move the page but the real scroll position hasn't
+    // budged in ~450ms, something is wrong — stop touching wheel events for the rest of the
+    // session and let the browser's native scrolling take over completely.
+    (function watchdog(){
+      if (!enabled) return;
+      if (Math.abs(target - current) > 2 && performance.now() - lastProgressAt > 450) {
+        enabled = false;
+        window.removeEventListener("wheel", onWheel);
+        if (raf) { cancelAnimationFrame(raf); raf = null; }
+        return;
+      }
+      requestAnimationFrame(watchdog);
+    })();
+  })();
+
   /* ---------- Native scroll velocity (feeds the marquee speed-up effect) ---------- */
   var scrollVelocity = 0;
   (function(){
@@ -661,10 +720,11 @@ footer{padding:2.4rem 0;text-align:center;font-size:.82rem;color:var(--ink-soft)
   }
 
 
-  // Belt-and-suspenders: force top-of-page after ScrollTrigger's pin spacers settle,
-  // in case layout shifts (fonts/images finishing load) nudge the scroll position.
+  // Settle at the top once on initial load (before the user can have scrolled anywhere yet).
+  // Deliberately NOT re-forced on the "load" event — that used to fire late enough (e.g. while
+  // the hero video was still buffering) to snap the page back to 0 mid-scroll, fighting the
+  // user's own wheel input and the smooth-scroll above.
   window.scrollTo(0, 0);
-  requestAnimationFrame(function(){ window.scrollTo(0, 0); ScrollTrigger.refresh(); window.scrollTo(0, 0); });
-  window.addEventListener("load", function(){ window.scrollTo(0, 0); });
+  requestAnimationFrame(function(){ window.scrollTo(0, 0); ScrollTrigger.refresh(); });
 })();
 </script>
